@@ -1,0 +1,27 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: healer
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: repair-inference
+rules:
+  - apiGroups: [apps]
+    resources: [deployments]
+    resourceNames: [inference]
+    verbs: [get, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: repair-inference
+subjects:
+  - kind: ServiceAccount
+    name: healer
+    namespace: healing-lab
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: repair-inference

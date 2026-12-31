@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Healing lab · Inference recovery</title>
+<style>
+:root{--ink:#142d32;--muted:#566f75;--line:#d7e0df;--green:#007b5b;--amber:#aa5701;--red:#bc3639;--blue:#365eb5}
+*{box-sizing:border-box}
+body{margin:0;background:#f4f7f6;color:var(--ink);font:15px/1.5 system-ui,sans-serif}
+header{background:#102e34;color:#fff}
+nav,main{max-width:1120px;margin:auto;padding:0 30px}
+nav,.row,.controls,.legend,.brand{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
+nav{min-height:66px;padding-block:14px}
+.brand{font-weight:680;font-size:17px;gap:10px}
+.brand svg{width:30px}
+#source,code,time,.mono,#clock{font:13px ui-monospace,monospace}
+#source{color:#a5e6d6}
+main{padding-block:32px}
+h1{font-size:clamp(26px,4vw,36px);letter-spacing:-1.4px;line-height:1.2;margin:5px 0 10px}
+h2{margin:0;font-size:17px;letter-spacing:-.4px}
+p{margin:0;color:var(--muted)}
+.kicker,dt,th{font-size:11px;font-weight:700;letter-spacing:1.3px;text-transform:uppercase;color:var(--muted);text-align:left}
+button,select{border:1px solid #b9ccca;background:white;border-radius:7px;color:var(--ink);padding:10px 14px;font:600 14px system-ui;cursor:pointer}
+button{background:#075e50;color:white;border-color:#075e50;min-width:100px}
+button:hover{background:#08493f}
+.controls{gap:8px}
+#scrub{display:flex;align-items:center;gap:15px;margin:22px 0 0;font-size:13px;color:var(--muted)}
+[hidden]{display:none!important}
+input{flex:1;accent-color:var(--green);min-width:50px;cursor:pointer}
+dl,section{border:1px solid var(--line);background:white;border-radius:12px;margin:20px 0;overflow:hidden}
+dl{display:grid;grid-template-columns:1.25fr 1fr 1fr 1fr}
+dl>div{padding:20px 24px}
+dl>div+div{border-left:1px solid var(--line)}
+dd{font-size:clamp(18px,2.4vw,25px);font-weight:650;letter-spacing:-.6px;margin:6px 0 0;display:flex;align-items:center;gap:9px}
+#phase:before,.legend span:before,.tag:before{content:"";display:inline-block;background:currentColor;border-radius:50%;width:9px;height:9px;margin-right:5px}
+#phase:before{margin:0;width:11px;height:11px}
+section>.row{padding:18px 24px}
+.legend{font-size:12px;color:var(--muted)}
+#timeline{display:flex;gap:2px;height:31px;margin:0 24px 10px}
+#timeline i{flex:1;min-width:0;border-radius:3px}
+.axis{display:flex;justify-content:space-between;color:var(--muted);font:12px ui-monospace,monospace;margin:0 24px 18px}
+#detail{padding:13px 24px;background:#f8faf9;border-top:1px solid var(--line);color:var(--ink)}
+table{border-collapse:collapse;width:100%;white-space:nowrap;font-size:14px}
+td,th{padding:11px 16px;border-top:1px solid var(--line)}
+td:last-child{white-space:normal;min-width:220px}
+td:first-child,th:first-child{padding-left:24px}
+th{background:#fafbfb}
+.tag{font-weight:600}
+#events{overflow-x:auto}
+#events td{font-variant-numeric:tabular-nums}
+footer{font-size:13px;color:var(--muted)}
+@media(max-width:680px){nav,main{padding-inline:15px}dl{grid-template-columns:1fr 1fr}dl>div{padding:15px}dl>div:nth-child(3){border-left:0}dl>div:nth-child(n+3){border-top:1px solid var(--line)}.legend{gap:9px}select,button{padding-inline:8px}}
+</style>
+</head>
+<body>
+<header><nav><div class="brand"><svg viewBox="0 0 36 36" fill="none" stroke="#82e6c6" stroke-width="2.6" aria-hidden="true"><path d="M18 2 32 10V26L18 34 4 26V10Z"/><path d="M1 18H12L16 12 20 24 24 18H35"/></svg>Healing lab</div><span id="source">Connecting…</span></nav></header>
+<main>
+<div class="row">
+<div><div class="kicker">Kubernetes / healing-lab</div><h1>Inference recovery</h1><p id="caption"></p></div>
+<div id="controls" class="controls" hidden>
+<select aria-label="Failure scenario" id="scenario"><option value="v2-errors">HTTP 503 errors</option><option value="v2-slow">Slow predictions</option><option value="v2-unready">Stalled rollout</option></select>
+<button id="play">▶ Replay</button>
+</div></div>
+<div id="scrub" hidden><label for="position">Simulated time</label><input id="position" type="range" min="0" step="1"><span id="clock"></span></div>
+<dl>
+<div><dt>Controller state</dt><dd id="phase">Waiting</dd></div>
+<div><dt>Target release</dt><dd id="release">—</dd></div>
+<div><dt>Ready / desired</dt><dd id="ready">—</dd></div>
+<div><dt>Repairs applied</dt><dd id="repairs">—</dd></div>
+</dl>
+<section>
+<div class="row"><h2>Recovery timeline</h2><div class="legend">
+<span style="color:var(--green)">Healthy</span><span style="color:var(--blue)">Rollout / check</span>
+<span style="color:var(--amber)">Suspect</span><span style="color:var(--red)">Repair / review</span>
+</div></div>
+<div id="timeline" aria-label="Controller state by observation"></div>
+<div class="axis"><span id="start"></span><span id="end"></span></div>
+<p id="detail" aria-live="polite">Waiting for the first probe…</p>
+</section>
+<section>
+<div class="row"><h2>Decision log</h2><p class="mono">GET /predict · <span id="limit">500</span> ms limit</p></div>
+<div id="events"><table><thead><tr><th>Time</th><th>State</th><th>Target</th><th>HTTP</th><th>Latency</th><th>Decision</th></tr></thead>
+<tbody id="log"></tbody></table></div>
+</section>
+<footer id="foot"></footer>
+</main>
+<script>
+const replay = /*REPLAY*/null;
+const el = id => document.getElementById(id);
+const put = (id, value) => { el(id).textContent = value; };
+const color = phase => ({
+  Healthy:'var(--green)', Verifying:'var(--blue)', Rolling:'var(--blue)',
+  Suspect:'var(--amber)', Cooldown:'var(--amber)', Paused:'var(--amber)', 'Dry run':'var(--amber)'
+}[phase] || 'var(--red)');
+const stamp = r => replay ? '+'+r.t+'s' : new Date(r.t*1000).toISOString().slice(11,19);
+function draw(data, index=data.rows.length-1) {
+  const rows = data.rows.slice(0,index+1);
+  const row = rows[rows.length-1];
+  if (!row) return;
+  put('source', replay ? 'OFFLINE  /  SIMULATION' : 'LIVE  /  '+data.mode+'  /  UTC');
+  put('caption', replay ? 'Simulated probes and rollout status · actual controller decisions' : 'Read-only view · refreshes every 3 seconds');
+  put('clock',stamp(row)); put('phase',row.phase); el('phase').style.color=color(row.phase);
+  put('release',row.release); put('ready',row.ready+' / '+row.desired);
+  put('repairs', row.repairs); put('limit',data.limit);
+  put('start',stamp(rows[0])); put('end',stamp(data.rows[data.rows.length-1]));
+  put('detail',stamp(row)+'  ·  '+row.detail);
+  el('timeline').replaceChildren(...data.rows.map((r,i)=>{
+    const bar=document.createElement('i');
+    bar.style.background = i>index ? '#ecf0ef' : color(r.phase);
+    bar.title=stamp(r)+(i>index ? '' : ' · '+r.phase+' · '+r.detail);
+    return bar;
+  }));
+  el('log').replaceChildren(...rows.reverse().map(r=>{
+    const tr=document.createElement('tr');
+    const values=[stamp(r),r.phase,r.release,r.code||'—',r.ms==null?'—':r.ms+' ms',r.detail];
+    values.forEach((value,i)=>{
+      const td=document.createElement('td'); td.textContent=value;
+      if (i===1) {td.className='tag';td.style.color=color(r.phase);}
+      if (i===0 || i===2) td.className='mono';
+      if ((i===3 && r.code!==200) || (i===4 && r.ms>data.limit)) td.style.color='var(--red)';
+      tr.append(td);
+    });
+    return tr;
+  }));
+  put('foot',replay ? 'Each block represents one simulated observation. Times are illustrative. The replay makes no network requests.' :
+    'Showing up to 120 observations. Counters reset when the controller restarts.');
+}
+if (replay) {
+  el('controls').hidden=el('scrub').hidden=false;
+  const slider=el('position'), scenario=el('scenario');
+  let timer, data;
+  const stop=()=>{clearInterval(timer); timer=null; put('play',+slider.value===+slider.max?'▶ Replay':'▶ Play');};
+  const show=()=>draw(data,+slider.value);
+  const load=()=>{
+    data=replay[scenario.value];
+    slider.max=data.rows.length-1; slider.value=slider.max; stop(); show();
+  };
+  scenario.onchange=load;
+  slider.oninput=()=>{stop();show();};
+  el('play').onclick=()=>{
+    if(timer){stop();return;}
+    if(+slider.value===+slider.max) slider.value=0;
+    put('play','Ⅱ Pause'); show();
+    timer=setInterval(()=>{
+      slider.value=+slider.value+1; show();
+      if(+slider.value===+slider.max) stop();
+    },650);
+  };
+  load();
+} else {
+  async function refresh(){
+    try {
+      const res=await fetch('/api/status',{cache:'no-store',signal:AbortSignal.timeout(5000)});
+      if(!res.ok) throw Error();
+      const data=await res.json(); draw(data);
+      if(data.rows.length && Date.now()/1000-data.rows[data.rows.length-1].t>30) put('source','STALE  /  No recent observations');
+    } catch { put('source','OFFLINE  /  Data unavailable'); }
+    setTimeout(refresh,3000);
+  }
+  refresh();
+}
+</script>
+</body>
+</html>

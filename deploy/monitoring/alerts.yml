@@ -1,0 +1,15 @@
+groups:
+  - name: healing-lab
+    rules:
+      - alert: HealerOffline
+        expr: up{job="healer"} == 0 or time() - healer_last_tick_seconds > 30
+        for: 15s
+        labels: {severity: critical}
+        annotations:
+          summary: "Controller is unreachable or has stopped reconciling"
+      - alert: InferenceUnhealthy
+        expr: healer_healthy == 0
+        for: 90s
+        labels: {severity: warning}
+        annotations:
+          summary: "Check the rollout, repair cooldown and controller decision log"

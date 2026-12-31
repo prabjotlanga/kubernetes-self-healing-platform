@@ -1,0 +1,112 @@
+"""Run the same reconciliation loop against Kubernetes or an offline fixture."""
+import json
+import os
+import threading
+import time
+from collections import deque
+from http.client import HTTPException
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from .cluster import Cluster
+from .policy import Decision, LIMIT_MS, Policy, inspect
+
+DASHBOARD = Path(__file__).with_name("dashboard.html")
+
+
+class Controller:
+    def __init__(self, cluster, apply=False):
+        self.cluster = cluster
+        self.policy = Policy(apply)
+        self.history = deque(maxlen=120)
+        self.repairs = self.errors = self.probes = self.bad = 0
+        self.lock = threading.Lock()
+
+    def tick(self, now):
+        row = dict(t=int(now), release="—", ready=0, desired=0, ms=None, code=None)
+        try:
+            deployment = self.cluster.request()
+            release = inspect(deployment)[0]
+            row.update(release=release, ready=deployment.get("status", {}).get("readyReplicas", 0),
+                       desired=deployment["spec"].get("replicas", 1))
+            probe = self.cluster.probe()
+            row.update(ms=probe.ms, code=probe.code)
+            decision = self.policy.evaluate(deployment, probe, now)
+            if decision.patch:
+                self.cluster.request(decision.patch)
+        except (OSError, HTTPException, ValueError, KeyError, TypeError) as error:
+            self.policy.reset()
+            decision = Decision("Error", f"Reconciliation failed · {error}")
+        with self.lock:
+            self.repairs += bool(decision.patch)
+            self.errors += decision.phase == "Error"
+            if row["code"] is not None:
+                self.probes += 1
+                self.bad += probe.signal != "ok"
+            row.update(phase=decision.phase, detail=decision.detail, repairs=self.repairs)
+            self.history.append(row)
+        return row
+
+    def snapshot(self):
+        with self.lock:
+            return dict(rows=list(self.history), limit=LIMIT_MS,
+                        mode="Automatic" if self.policy.apply else "Dry run")
+
+    def metrics(self):
+        with self.lock:
+            row = self.history[-1] if self.history else {}
+            values = {
+                "repairs_total": self.repairs, "errors_total": self.errors,
+                "probes_total": self.probes, "bad_probes_total": self.bad,
+                "healthy": int(row.get("phase") == "Healthy"),
+                "probe_duration_seconds": (row.get("ms") or 0) / 1000,
+                "last_tick_seconds": row.get("t", 0),
+            }
+        lines = []
+        for name, value in values.items():
+            kind = "counter" if name.endswith("_total") else "gauge"
+            lines.extend([f"# TYPE healer_{name} {kind}", f"healer_{name} {value}"])
+        return "\n".join(lines) + "\n"
+
+
+def handler(controller):
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/":
+                self.reply(200, "text/html", DASHBOARD.read_text())
+            elif self.path == "/api/status":
+                self.reply(200, "application/json", json.dumps(controller.snapshot()))
+            elif self.path == "/metrics":
+                self.reply(200, "text/plain; version=0.0.4", controller.metrics())
+            elif self.path == "/healthz":
+                rows = controller.snapshot()["rows"]
+                fresh = rows and time.time() - rows[-1]["t"] < 30
+                self.reply(200 if fresh else 503, "text/plain", "ok" if fresh else "stale")
+            else:
+                self.send_error(404)
+
+        def reply(self, status, mime, text):
+            body = text.encode()
+            self.send_response(status)
+            self.send_header("Content-Type", mime + "; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+    return Handler
+
+
+def main():
+    controller = Controller(Cluster(), apply=os.getenv("APPLY_REPAIRS") == "true")
+    server = ThreadingHTTPServer(("", 9090), handler(controller))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    while True:
+        print(json.dumps(controller.tick(time.time())), flush=True)
+        time.sleep(3)
+
+
+if __name__ == "__main__":
+    main()

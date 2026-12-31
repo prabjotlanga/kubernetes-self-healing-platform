@@ -2,6 +2,52 @@
 
 A Python controller detects bad releases of a simulated inference API, restores a known-good configuration and verifies that service has recovered. The project runs in a dedicated **kind** cluster. An offline replay exercises the same policy without Docker, credentials or cloud resources.
 
+[Architecture](#application-architecture) · [Offline demo](#try-the-offline-demo) · [Kubernetes setup](#run-on-kubernetes) · [Test results](#observed-recovery-times) · [Operations](#operate-the-lab)
+
+## Application architecture
+
+A pod can be ready and still return an error to every customer. The **healer** checks both what Kubernetes reports about the rollout and what a caller gets from the prediction API.
+
+```mermaid
+flowchart TB
+    CLI["Operator · make errors"]
+    UI["Browser · localhost:9090"]
+    subgraph K["Local Kubernetes cluster · kind"]
+        API["Kubernetes API"]
+        subgraph NS["Namespace · healing-lab"]
+            M["Prometheus · optional"]
+            HS["Healer Service · 9090"]
+            H["Python controller · healer"]
+            S["Inference Service · 8080"]
+            D["Inference Deployment"]
+            P["Inference pods · 2 desired"]
+        end
+    end
+    CLI -->|"Set MODEL_RELEASE"| API
+    UI -->|"Port forward"| HS
+    M -.->|"Scrape /metrics"| HS
+    HS -->|"Dashboard, status and metrics"| H
+    H -->|"Read status or patch release"| API
+    H -->|"GET /predict"| S
+    API -->|"Read or update"| D
+    D -->|"Roll out via ReplicaSets"| P
+    S -->|"Route to a ready pod"| P
+```
+
+**Follow the two paths from the controller.** The [Kubernetes client](healer/cluster.py) reads the Deployment to find the requested release, replica counts and rollout conditions. It also sends a request through the inference Service and records the HTTP status, latency and responding release. A header called `X-Model-Release` lets it distinguish an old pod's response from the new release during a rollout.
+
+The [controller](healer/controller.py) evaluates both observations, records its decision and waits three seconds before the next cycle. The [dashboard](healer/dashboard.html) shows these decisions through `/api/status`. Optional Prometheus collects metrics and evaluates alerts independently. Recovery continues even when the dashboard is closed and Prometheus is absent.
+
+### Walk through an HTTP 503 incident
+
+1. **Inject a bad release.** Run `make errors`. Kubernetes changes the Deployment's pod template from `MODEL_RELEASE=v1` to `v2-errors` and starts a rolling update.
+2. **Observe the failure.** The [demo API](healer/workload.py) still answers `/live` and `/ready` with HTTP 200. Kubernetes keeps the pods in service, but `/predict` returns HTTP 503. The controller waits for the rollout to complete before counting those failures.
+3. **Decide whether to act.** The [repair policy](healer/policy.py) requires three consecutive 503 responses from the same target release and Deployment generation. It checks that automatic repairs are enabled, the Deployment has opted in and the 60-second cooldown has expired.
+4. **Restore the baseline.** The controller sends one conditional patch to set `MODEL_RELEASE=v1` and record the repair time. If another rollout changed the Deployment since the read, Kubernetes rejects the patch and the controller starts observing again.
+5. **Verify recovery.** Kubernetes brings the stable pods back into service. The dashboard shows **Healthy** only when the rollout is complete and two consecutive requests return HTTP 200 from the target release in 500 ms or less.
+
+**Try the opposite failure with `make unready`.** The old pods can keep returning HTTP 200 while the new pods fail readiness. Here the controller watches for Kubernetes to report `ProgressDeadlineExceeded` after 30 seconds without rollout progress. Three consecutive observations of that condition qualify the approved release for repair.
+
 ## Try the offline demo
 
 Use Python 3.10+ and Make. The application and tests use the Python standard library.
@@ -32,35 +78,42 @@ Open [localhost:9090](http://localhost:9090) and leave the port-forward running.
 | `make slow` | `v2-slow` | Successful predictions take over 500 ms |
 | `make unready` | `v2-unready` | New pods fail readiness and the rollout exceeds its progress deadline |
 
-Try **unready** to see an important distinction. The previous pods continue serving HTTP 200 while the new release fails to progress. The controller checks the Deployment's observed generation and progress condition to detect that incident.
-
 Run `make verify` from a healthy baseline to inject all three failures in sequence. It waits for the repair counter to increase by one, the release to return to v1, ready replicas to match the desired count and the controller to confirm recovery. This takes several minutes and includes cooldown time. The GitHub Actions workflow runs the tests, renders the manifests and exercises the kind cluster.
 
-## How recovery works
+### Observed recovery times
+
+In [this GitHub Actions run](https://github.com/prabjotlanga/kubernetes-self-healing-platform/actions/runs/52993142968), all 22 tests passed and the kind cluster recovered from all three releases. The verification script measured elapsed time from the release change until it observed a healthy v1 Deployment and exactly one additional repair.
+
+| Incident | Time to verified recovery |
+| --- | ---: |
+| HTTP 503 responses | 16.5 s |
+| Slow predictions | 63.5 s |
+| Stalled rollout | 61.4 s |
+
+The tests ran back to back. The second and third measurements include time spent waiting for the previous repair's 60-second cooldown. These numbers describe one run, so they should not be used to compare failure types or predict production recovery times.
+
+## Recovery decisions
 
 ```mermaid
 flowchart TD
-  D[Read Deployment] --> P[Probe inference Service]
-  P --> S{Rollout state}
-  S -->|In progress| W[Observe again]
-  S -->|Complete| H{Response matches target release?}
-  S -->|Deadline exceeded| F{Approved failure?}
-  H -->|No| R[Flag for review]
-  H -->|Yes| Q{Within limits?}
-  Q -->|Yes| V[Verify two consecutive successes]
+  D["Read Deployment and probe service"] --> S{"Rollout state"}
+  S -->|In progress| W["Wait for the next cycle"]
+  S -->|Complete| H{"Response from target?"}
+  S -->|Deadline exceeded| F{"Approved failure?"}
+  H -->|No| R["Flag for review"]
+  H -->|Yes| Q{"HTTP 200 within 500 ms?"}
+  Q -->|Yes| V["Verify two consecutive successes"]
   Q -->|No| F
   F -->|No| R
-  F -->|Yes| G{Three observations and guards pass?}
+  F -->|Yes| G{"Three observations and all guards pass?"}
   G -->|No| W
-  G -->|Yes| A[Patch release to v1]
+  G -->|Yes| A["Patch release to v1"]
   A --> W
 ```
 
-- **Scope.** The controller targets only the inference Deployment in the healing-lab namespace. Its Role grants get and patch for that resource. Kubernetes RBAC limits the resource, while the code limits which fields it changes.
-- **Policy.** The process defaults to dry run. The lab manifests enable repairs explicitly and opt in the target with an annotation. Paused, terminating and scaled-to-zero workloads are skipped. Only the three listed release and failure pairs qualify.
-- **Concurrency.** The controller submits a JSON Patch that tests the resource version and current release before replacing MODEL_RELEASE and recording the repair timestamp. A conflict resets the observation streak. Kubernetes then rolls out the change.
-- **Rate limit.** Each successful patch records a 60-second cooldown on the Deployment. This survives a controller restart. Counters and the most recent 120 observations are in memory.
-- **Verification.** The controller waits for the rollout to finish and two good probes. A successful patch alone never marks the service healthy.
+- The [namespace Role](deploy/base/rbac.yaml) allows only get and patch on the inference Deployment. The controller code restricts which fields it changes.
+- The process defaults to dry run. The [lab configuration](deploy/base/healer.yaml) enables repairs explicitly. The controller skips paused, terminating and scaled-to-zero workloads and flags unexpected failure patterns for review.
+- The cooldown timestamp persists in a Deployment annotation across controller restarts. Counters and the latest 120 observations stay in memory.
 
 ## Operate the lab
 

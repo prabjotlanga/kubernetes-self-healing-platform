@@ -70,7 +70,7 @@ dry-run auto:
 	$(LAB) rollout status deployment/healer --timeout=120s
 
 verify:
-	$(PYTHON) scripts/verify.py
+	$(PYTHON) -m scripts.verify
 
 down:
 	$(KUBE) get nodes

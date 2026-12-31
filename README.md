@@ -2,7 +2,15 @@
 
 A Python controller detects bad releases of a simulated inference API, restores a known-good configuration and verifies that service has recovered. The project runs in a dedicated **kind** cluster. An offline replay exercises the same policy without Docker, credentials or cloud resources.
 
-[Architecture](#application-architecture) · [Offline demo](#try-the-offline-demo) · [Kubernetes setup](#run-on-kubernetes) · [Test results](#observed-recovery-times) · [Operations](#operate-the-lab)
+[Recorded run](#watch-a-recorded-kubernetes-run) · [Architecture](#application-architecture) · [Offline demo](#try-the-offline-demo) · [Kubernetes setup](#run-on-kubernetes) · [Test results](#observed-recovery-times) · [Operations](#operate-the-lab)
+
+## Watch a recorded Kubernetes run
+
+1. Open [Recovery checks](https://github.com/prabjotlanga/kubernetes-self-healing-platform/actions/workflows/checks.yml) and select a recent successful run that includes the **kubernetes-recovery** artifact. Sign in to GitHub to download artifacts. To start a fresh run with write access, choose **Run workflow**.
+2. Download and extract **kubernetes-recovery**. Open `kubernetes-recovery.html` in a browser and click **Replay**. The recording works offline. The adjacent JSON file contains the same observations for analysis.
+3. Select **Stalled rollout**. Compare **Target** and **Served by** in the decision log. The old release can still handle requests while Kubernetes tries to start the new one. Switch to **Slow predictions** to see HTTP 200 responses exceed the latency limit.
+
+The recording uses actual controller observations from a disposable kind cluster. Playback advances one observation at a time. The clock starts at the last healthy baseline sample and the measured duration starts when the verification script injects the fault. GitHub retains each artifact for 30 days. Run `make verify` against your local lab to generate the same two files.
 
 ## Application architecture
 
@@ -78,7 +86,7 @@ Open [localhost:9090](http://localhost:9090) and leave the port-forward running.
 | `make slow` | `v2-slow` | Successful predictions take over 500 ms |
 | `make unready` | `v2-unready` | New pods fail readiness and the rollout exceeds its progress deadline |
 
-Run `make verify` from a healthy baseline to inject all three failures in sequence. It waits for the repair counter to increase by one, the release to return to v1, ready replicas to match the desired count and the controller to confirm recovery. This takes several minutes and includes cooldown time. The GitHub Actions workflow runs the tests, renders the manifests and exercises the kind cluster.
+Run `make verify` from a healthy baseline to inject all three failures in sequence. It waits for the repair counter to increase by one, the release to return to v1, ready replicas to match the desired count and the controller to confirm recovery. This takes several minutes and includes cooldown time. The GitHub Actions workflow also installs Prometheus, validates its configuration and checks that the live metrics show a healthy controller and all three repairs before removing the cluster.
 
 ### Observed recovery times
 

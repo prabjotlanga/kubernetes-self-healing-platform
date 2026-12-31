@@ -1,8 +1,12 @@
 """Inject three releases into our dedicated kind cluster and verify each recovery."""
 import json
+import os
 import subprocess
 import time
 from pathlib import Path
+
+from healer.policy import FAULTS
+from healer.report import recording, render, summary
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -32,7 +36,7 @@ def wait_healthy(repairs=None):
             if (last["phase"] == "Healthy" and last["release"] == "v1"
                     and last["code"] == 200 and last["ready"] == last["desired"]
                     and (repairs is None or last["repairs"] == repairs) and release() == "v1"):
-                return last["repairs"]
+                return last
         time.sleep(2)
     raise SystemExit(f"Recovery timed out. Last observation: {last}")
 
@@ -43,13 +47,30 @@ def main():
     env = deployment("healer")["spec"]["template"]["spec"]["containers"][0]["env"]
     if {"name": "APPLY_REPAIRS", "value": "true"} not in env:
         raise SystemExit("Enable automatic repair with make auto first.")
-    repairs = wait_healthy()
-    for fault in ("v2-errors", "v2-slow", "v2-unready"):
+    previous = wait_healthy()
+    scenarios = {}
+    for fault in FAULTS:
         print(f"Injecting {fault}", flush=True)
         start = time.monotonic()
         kubectl("set", "env", "deployment/inference", "MODEL_RELEASE=" + fault)
-        repairs = wait_healthy(repairs + 1)
-        print(f"{fault} recovered in {time.monotonic()-start:.1f}s including cooldown", flush=True)
+        result = wait_healthy(previous["repairs"] + 1)
+        elapsed = time.monotonic() - start
+        logs = kubectl("logs", "deployment/healer", "--tail=120")
+        rows = [json.loads(line) for line in logs.splitlines()]
+        rows = rows[rows.index(previous):rows.index(result) + 1]
+        scenarios[fault] = recording(fault, rows, elapsed)
+        print(f"{fault} recovered in {elapsed:.1f}s including cooldown", flush=True)
+        print("Baseline", fault, scenarios[fault]["baseline"])
+        for row in scenarios[fault]["rows"]:
+            print("Observation", fault, json.dumps(row))
+        previous = result
+
+    render(scenarios, ROOT / "kubernetes-recovery.html")
+    (ROOT / "kubernetes-recovery.json").write_text(json.dumps(scenarios, indent=2) + "\n")
+    print(summary(scenarios))
+    if os.getenv("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as stream:
+            stream.write(summary(scenarios))
 
 
 if __name__ == "__main__":

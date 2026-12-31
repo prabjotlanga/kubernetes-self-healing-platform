@@ -1,9 +1,9 @@
 """Offline replay using synthetic timestamps, simulated Deployment status and real policy code."""
 import argparse
-import json
 from pathlib import Path
 
-from .controller import Controller, DASHBOARD
+from .controller import Controller
+from .report import render
 from .policy import FAULTS, OPT_IN, Probe, STABLE
 from .workload import respond
 
@@ -99,8 +99,7 @@ def main():
                 break
         if row["phase"] != "Healthy" or row["repairs"] != 1 or row["release"] != STABLE:
             raise SystemExit(f"Recovery failed for {release}")
-    html = DASHBOARD.read_text().replace("/*REPLAY*/null", json.dumps(scenarios).replace("<", "\\u003c"))
-    args.output.write_text(html)
+    render(scenarios, args.output)
     print(f"\nOpen {args.output.resolve()} in a browser for the interactive replay.")
 
 

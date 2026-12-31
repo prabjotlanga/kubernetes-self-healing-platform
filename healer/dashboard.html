@@ -62,7 +62,7 @@ footer{font-size:13px;color:var(--muted)}
 <select aria-label="Failure scenario" id="scenario"><option value="v2-errors">HTTP 503 errors</option><option value="v2-slow">Slow predictions</option><option value="v2-unready">Stalled rollout</option></select>
 <button id="play">▶ Replay</button>
 </div></div>
-<div id="scrub" hidden><label for="position">Simulated time</label><input id="position" type="range" min="0" step="1"><span id="clock"></span></div>
+<div id="scrub" hidden><label for="position" id="timeLabel">Simulated time</label><input id="position" type="range" min="0" step="1"><span id="clock"></span></div>
 <dl>
 <div><dt>Controller state</dt><dd id="phase">Waiting</dd></div>
 <div><dt>Target release</dt><dd id="release">—</dd></div>
@@ -80,7 +80,7 @@ footer{font-size:13px;color:var(--muted)}
 </section>
 <section>
 <div class="row"><h2>Decision log</h2><p class="mono">GET /predict · <span id="limit">500</span> ms limit</p></div>
-<div id="events"><table><thead><tr><th>Time</th><th>State</th><th>Target</th><th>HTTP</th><th>Latency</th><th>Decision</th></tr></thead>
+<div id="events"><table><thead><tr><th>Time</th><th>State</th><th>Target</th><th>Served by</th><th>HTTP</th><th>Latency</th><th>Decision</th></tr></thead>
 <tbody id="log"></tbody></table></div>
 </section>
 <footer id="foot"></footer>
@@ -93,13 +93,20 @@ const color = phase => ({
   Healthy:'var(--green)', Verifying:'var(--blue)', Rolling:'var(--blue)',
   Suspect:'var(--amber)', Cooldown:'var(--amber)', Paused:'var(--amber)', 'Dry run':'var(--amber)'
 }[phase] || 'var(--red)');
+const recorded = replay && replay['v2-errors'].mode === 'Recorded';
 const stamp = r => replay ? '+'+r.t+'s' : new Date(r.t*1000).toISOString().slice(11,19);
 function draw(data, index=data.rows.length-1) {
   const rows = data.rows.slice(0,index+1);
   const row = rows[rows.length-1];
   if (!row) return;
-  put('source', replay ? 'OFFLINE  /  SIMULATION' : 'LIVE  /  '+data.mode+'  /  UTC');
-  put('caption', replay ? 'Simulated probes and rollout status · actual controller decisions' : 'Read-only view · refreshes every 3 seconds');
+  if (recorded) {
+    put('source','KUBERNETES  /  RECORDED RUN');
+    put('caption','Verified recovery in '+data.elapsed.toFixed(1)+' s · '+data.baseline.slice(0,19).replace('T',' ')+' UTC');
+    put('timeLabel','Recording');
+  } else {
+    put('source', replay ? 'OFFLINE  /  SIMULATION' : 'LIVE  /  '+data.mode+'  /  UTC');
+    put('caption', replay ? 'Simulated probes and rollout status · actual controller decisions' : 'Read-only view · refreshes every 3 seconds');
+  }
   put('clock',stamp(row)); put('phase',row.phase); el('phase').style.color=color(row.phase);
   put('release',row.release); put('ready',row.ready+' / '+row.desired);
   put('repairs', row.repairs); put('limit',data.limit);
@@ -113,17 +120,18 @@ function draw(data, index=data.rows.length-1) {
   }));
   el('log').replaceChildren(...rows.reverse().map(r=>{
     const tr=document.createElement('tr');
-    const values=[stamp(r),r.phase,r.release,r.code||'—',r.ms==null?'—':r.ms+' ms',r.detail];
+    const values=[stamp(r),r.phase,r.release,r.served||'—',r.code||'—',r.ms==null?'—':r.ms+' ms',r.detail];
     values.forEach((value,i)=>{
       const td=document.createElement('td'); td.textContent=value;
       if (i===1) {td.className='tag';td.style.color=color(r.phase);}
-      if (i===0 || i===2) td.className='mono';
-      if ((i===3 && r.code!==200) || (i===4 && r.ms>data.limit)) td.style.color='var(--red)';
+      if (i===0 || i===2 || i===3) td.className='mono';
+      if ((i===4 && r.code!==200) || (i===5 && r.ms>data.limit)) td.style.color='var(--red)';
       tr.append(td);
     });
     return tr;
   }));
-  put('foot',replay ? 'Each block represents one simulated observation. Times are illustrative. The replay makes no network requests.' :
+  put('foot',recorded ? 'Each block is a recorded observation. The slider starts at the healthy baseline. Recovery time is measured from fault injection through verification, including any cooldown.' :
+    replay ? 'Each block represents one simulated observation. Times are illustrative. The replay makes no network requests.' :
     'Showing up to 120 observations. Counters reset when the controller restarts.');
 }
 if (replay) {

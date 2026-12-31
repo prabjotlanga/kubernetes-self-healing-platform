@@ -1,5 +1,5 @@
 name: Recovery checks
-on: [push, pull_request]
+on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
 jobs:
@@ -18,6 +18,17 @@ jobs:
           install_only: true
       - run: make up
       - run: make verify
+      - name: Save the recorded recovery dashboard and observations
+        uses: actions/upload-artifact@v4
+        with:
+          name: kubernetes-recovery
+          if-no-files-found: error
+          retention-days: 30
+          path: |
+            kubernetes-recovery.html
+            kubernetes-recovery.json
+      - run: make monitor
+      - run: python3 -m scripts.check_monitoring
       - if: failure()
         run: |
           make status || true

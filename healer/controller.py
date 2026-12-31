@@ -23,14 +23,14 @@ class Controller:
         self.lock = threading.Lock()
 
     def tick(self, now):
-        row = dict(t=int(now), release="—", ready=0, desired=0, ms=None, code=None)
+        row = dict(t=int(now), release="—", ready=0, desired=0, ms=None, code=None, served=None)
         try:
             deployment = self.cluster.request()
             release = inspect(deployment)[0]
             row.update(release=release, ready=deployment.get("status", {}).get("readyReplicas", 0),
                        desired=deployment["spec"].get("replicas", 1))
             probe = self.cluster.probe()
-            row.update(ms=probe.ms, code=probe.code)
+            row.update(ms=probe.ms, code=probe.code, served=probe.release)
             decision = self.policy.evaluate(deployment, probe, now)
             if decision.patch:
                 self.cluster.request(decision.patch)

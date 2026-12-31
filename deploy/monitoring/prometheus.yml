@@ -6,3 +6,12 @@ scrape_configs:
   - job_name: healer
     static_configs:
       - targets: ["healer:9090"]
+  - job_name: inference
+    dns_sd_configs:
+      - names: [inference-metrics.healing-lab.svc.cluster.local]
+        type: A
+        port: 8080
+        refresh_interval: 5s
+  - job_name: pod-metrics
+    static_configs:
+      - targets: ["pod-metrics:8080"]

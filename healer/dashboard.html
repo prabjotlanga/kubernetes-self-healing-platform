@@ -59,7 +59,7 @@ footer{font-size:13px;color:var(--muted)}
 <div class="row">
 <div><div class="kicker">Kubernetes / healing-lab</div><h1>Inference recovery</h1><p id="caption"></p></div>
 <div id="controls" class="controls" hidden>
-<select aria-label="Failure scenario" id="scenario"><option value="v2-errors">HTTP 503 errors</option><option value="v2-slow">Slow predictions</option><option value="v2-unready">Stalled rollout</option></select>
+<select aria-label="Failure scenario" id="scenario"><option value="v2-errors">HTTP 503 errors</option><option value="v2-slow">Slow predictions</option><option value="v2-unready">Stalled rollout</option><option value="v2-crash">Startup crash loop</option></select>
 <button id="play">▶ Replay</button>
 </div></div>
 <div id="scrub" hidden><label for="position" id="timeLabel">Simulated time</label><input id="position" type="range" min="0" step="1"><span id="clock"></span></div>

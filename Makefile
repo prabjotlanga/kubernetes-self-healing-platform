@@ -5,13 +5,13 @@ KUBE := kubectl --kubeconfig "$(CONFIG)" --context kind-$(NAME)
 LAB := $(KUBE) -n $(NAME)
 IMAGE := healing-lab:local
 
-.PHONY: help test demo render up deploy monitor dashboard prometheus logs status errors slow unready restore dry-run auto verify down
+.PHONY: help test demo render up deploy monitor dashboard prometheus logs status errors slow unready restore dry-run auto verify down grafana crash pod-loss
 help:
 	@echo 'Offline: make test | demo | render'
 	@echo 'Local kind: make up | status | dashboard | logs | verify | down'
-	@echo 'Inject a release: make errors | slow | unready'
+	@echo 'Inject a release: make errors | slow | unready | crash | pod-loss'
 	@echo 'Controls: make dry-run | auto | restore'
-	@echo 'Optional: make monitor then make prometheus'
+	@echo 'Optional: make monitor then make grafana or make prometheus'
 
 test:
 	$(PYTHON) -m unittest discover -s tests -v
@@ -46,6 +46,14 @@ deploy:
 monitor:
 	$(LAB) apply -k deploy/monitoring
 	$(LAB) rollout status deployment/prometheus --timeout=120s
+	$(LAB) rollout status deployment/grafana --timeout=180s
+	$(LAB) rollout status deployment/pod-metrics --timeout=120s
+
+grafana:
+	$(LAB) port-forward service/grafana 3000:3000
+
+pod-loss:
+	$(PYTHON) -m scripts.pod_loss
 
 dashboard:
 	$(LAB) port-forward service/healer 9090:9090
@@ -59,7 +67,7 @@ logs:
 status:
 	$(LAB) get deployments,pods,services
 
-errors slow unready:
+errors slow unready crash:
 	$(LAB) set env deployment/inference MODEL_RELEASE=v2-$@
 
 restore:

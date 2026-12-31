@@ -3,7 +3,8 @@ from dataclasses import dataclass
 from math import isfinite
 
 STABLE = "v1"
-FAULTS = {"v2-errors": "http", "v2-slow": "latency", "v2-unready": "stalled"}
+FAULTS = {"v2-errors": "http", "v2-slow": "latency", "v2-unready": "stalled",
+          "v2-crash": "stalled"}
 OPT_IN = "lab.example.com/auto-repair"
 LAST = "lab.example.com/last-repair"
 LIMIT_MS = 500

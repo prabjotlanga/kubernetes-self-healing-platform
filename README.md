@@ -2,7 +2,35 @@
 
 A Python controller detects bad releases of a simulated inference API, restores a known-good configuration and verifies that service has recovered. The project runs in a dedicated **kind** cluster. An offline replay exercises the same policy without Docker, credentials or cloud resources.
 
-[Recorded run](#watch-a-recorded-kubernetes-run) · [Architecture](#application-architecture) · [Offline demo](#try-the-offline-demo) · [Kubernetes setup](#run-on-kubernetes) · [Test results](#observed-recovery-times) · [Operations](#operate-the-lab)
+[Grafana](#grafana-and-chaos-experiments) · [Recorded run](#watch-a-recorded-kubernetes-run) · [Architecture](#application-architecture) · [Offline demo](#try-the-offline-demo) · [Kubernetes setup](#run-on-kubernetes) · [Test results](#observed-recovery-times) · [Operations](#operate-the-lab)
+
+## Grafana and chaos experiments
+
+With [Docker, kind and kubectl installed](#run-on-kubernetes), run these commands from the repository root.
+
+```sh
+make up
+make monitor
+make grafana
+```
+
+Open [Inference reliability](http://localhost:3000/d/healing-lab/inference-reliability) and leave the port forward running. Grafana starts in viewer mode with a provisioned Prometheus data source. Keep these services local to the lab. The monitoring stack uses ephemeral storage and does not need cloud credentials.
+
+In another terminal, run `make pod-loss` followed by `make verify`. The first command deletes **one** inference pod in the dedicated kind cluster after checking the Deployment, ReplicaSet ownership, both replicas and a baseline request. It samples the Service from inside the cluster and verifies that a different pod becomes ready while the original survivor stays present. A passing sample set cannot rule out errors between requests.
+
+The second command cycles through four bad releases. Watch for the distinction between Kubernetes replacing a single pod and the Python controller patching a release that keeps failing. The crash test checks for an actual container restart and `CrashLoopBackOff` before the controller restores v1. The controller uses the rollout deadline as its repair signal. It has no pod deletion permission.
+
+| Dashboard panels | What to look for |
+| --- | --- |
+| HTTP 200, good probes and budget left | A slow 200 counts as HTTP success but misses the 500 ms latency objective. |
+| Applied patches, verified repairs and mean recovery | Verification requires a completed rollout and two good samples on the exact generation the controller patched. |
+| Prediction latency and replicas | Compare the 500 ms threshold with the number of ready pods during a bad rollout. |
+| Repair history, restarts and crash loops | See Kubernetes retry a crashing container before the release changes. Restart counts cover current pods and can fall when pods disappear. |
+| CPU and resident memory | Per-process measurements from ready inference pods. Discovery uses a headless Service. |
+
+The **lab SLO** is 99% successful synthetic probes in 500 ms or less over the last five minutes. The budget is the fraction of the allowed 1% failure rate still available, floored at zero. Empty windows show no value. A small sample can exhaust this budget quickly. These probes do not represent production traffic.
+
+The controller measures recovery from the first qualifying failure through verification, including any cooldown. The replay measures from fault injection. Controller counters and mean recovery reset at restart. Prometheus scrapes every five seconds and retains two hours of data. The separate kube-state-metrics account can only list and watch pods in `healing-lab`.
 
 ## Watch a recorded Kubernetes run
 
@@ -24,6 +52,8 @@ flowchart TB
         API["Kubernetes API"]
         subgraph NS["Namespace · healing-lab"]
             M["Prometheus · optional"]
+            G["Grafana · localhost:3000"]
+            T["kube-state-metrics"]
             HS["Healer Service · 9090"]
             H["Python controller · healer"]
             S["Inference Service · 8080"]
@@ -33,6 +63,9 @@ flowchart TB
     end
     CLI -->|"Set MODEL_RELEASE"| API
     UI -->|"Port forward"| HS
+    G -->|"Query"| M
+    M -.->|"Container restarts"| T
+    M -.->|"Process metrics"| P
     M -.->|"Scrape /metrics"| HS
     HS -->|"Dashboard, status and metrics"| H
     H -->|"Read status or patch release"| API
@@ -85,10 +118,11 @@ Open [localhost:9090](http://localhost:9090) and leave the port-forward running.
 | `make errors` | `v2-errors` | Pods are ready but a request to /predict returns HTTP 503 |
 | `make slow` | `v2-slow` | Successful predictions take over 500 ms |
 | `make unready` | `v2-unready` | New pods fail readiness and the rollout exceeds its progress deadline |
+| `make crash` | `v2-crash` | The new container exits at startup and the rollout exceeds its deadline |
 
-Run `make verify` from a healthy baseline to inject all three failures in sequence. It waits for the repair counter to increase by one, the release to return to v1, ready replicas to match the desired count and the controller to confirm recovery. This takes several minutes and includes cooldown time. The GitHub Actions workflow also installs Prometheus, validates its configuration and checks that the live metrics show a healthy controller and all three repairs before removing the cluster.
+Run `make verify` from a healthy baseline to inject all four release failures in sequence. It waits for the repair counter to increase by one, the release to return to v1, ready replicas to match the desired count and the controller to confirm recovery. This takes several minutes and includes cooldown time. The GitHub Actions workflow also runs the pod-loss experiment, validates Prometheus and queries every provisioned Grafana panel before removing the cluster.
 
-### Observed recovery times
+### Historical results for the original three releases
 
 In [this GitHub Actions run](https://github.com/prabjotlanga/kubernetes-self-healing-platform/actions/runs/52993142968), all 22 tests passed and the kind cluster recovered from all three releases. The verification script measured elapsed time from the release change until it observed a healthy v1 Deployment and exactly one additional repair.
 
@@ -131,7 +165,8 @@ flowchart TD
 | `make dry-run` | Observe failures without patching the target |
 | `make auto` | Re-enable repairs, including for an active eligible fault |
 | `make restore` | Manually reset the target to v1 |
-| `make monitor` then `make prometheus` | Deploy optional Prometheus and forward its UI to [localhost:9091](http://localhost:9091) |
+| `make monitor` then `make grafana` | Deploy the monitoring stack and open a port forward to [Grafana](http://localhost:3000) |
+| `make prometheus` | Forward the Prometheus UI to [localhost:9091](http://localhost:9091) |
 | `make render` | Render both manifest sets with kubectl kustomize |
 | `make deploy` | Rebuild and reload the local image after changing code |
 | `make down` | Delete the dedicated healing-lab kind cluster and its ephemeral data |

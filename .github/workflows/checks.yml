@@ -7,8 +7,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
       - run: make test demo
@@ -17,9 +17,11 @@ jobs:
         with:
           install_only: true
       - run: make up
+      - run: make monitor
+      - run: make pod-loss
       - run: make verify
       - name: Save the recorded recovery dashboard and observations
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: kubernetes-recovery
           if-no-files-found: error
@@ -27,11 +29,13 @@ jobs:
           path: |
             kubernetes-recovery.html
             kubernetes-recovery.json
-      - run: make monitor
       - run: python3 -m scripts.check_monitoring
       - if: failure()
         run: |
           make status || true
+          for app in grafana prometheus pod-metrics; do
+            kubectl --kubeconfig .kube/config --context kind-healing-lab -n healing-lab logs deployment/"$app" --tail=12 || true
+          done
           kubectl --kubeconfig .kube/config --context kind-healing-lab -n healing-lab logs deployment/healer --tail=50 || true
       - if: always()
         run: make down

@@ -33,6 +33,10 @@ spec:
               value: v1
           ports:
             - {name: http, containerPort: 8080}
+          lifecycle:
+            preStop:
+              exec:
+                command: ["python", "-c", "import time; time.sleep(2)"]
           readinessProbe:
             httpGet: {path: /ready, port: http}
             periodSeconds: 2

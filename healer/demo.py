@@ -74,9 +74,9 @@ def scenario(release):
     for t in range(0, 60, 3):
         if t == 9:
             lab.rollout(release)
-        if t == 15 and release != "v2-unready":
+        if t == 15 and FAULTS[release] != "stalled":
             lab.set_status("complete")
-        if t == 39 and release == "v2-unready":
+        if t == 39 and FAULTS[release] == "stalled":
             lab.set_status("stalled")
         if engine.repairs and t >= repaired_at + 6:
             lab.set_status("complete")

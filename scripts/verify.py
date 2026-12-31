@@ -1,4 +1,4 @@
-"""Inject three releases into our dedicated kind cluster and verify each recovery."""
+"""Inject approved releases into our dedicated kind cluster and verify each recovery."""
 import json
 import os
 import subprocess
@@ -41,6 +41,23 @@ def wait_healthy(repairs=None):
     raise SystemExit(f"Recovery timed out. Last observation: {last}")
 
 
+def check_crash_loop():
+    deadline = time.monotonic() + 33
+    while time.monotonic() < deadline:
+        pods = json.loads(kubectl("get", "pods", "-l", "app=inference", "-o", "json"))
+        for pod in pods["items"]:
+            container = pod["spec"]["containers"][0]
+            if {"name": "MODEL_RELEASE", "value": "v2-crash"} not in container.get("env", []):
+                continue
+            for status in pod.get("status", {}).get("containerStatuses", []):
+                reason = status["state"].get("waiting", {}).get("reason")
+                if reason == "CrashLoopBackOff" and status["restartCount"] > 0:
+                    print("Observed CrashLoopBackOff on the new replica.", flush=True)
+                    return
+        time.sleep(1)
+    raise SystemExit("Expected a real startup crash loop before recovery")
+
+
 def main():
     if release() != "v1":
         raise SystemExit("Start from v1 with make restore.")
@@ -53,6 +70,8 @@ def main():
         print(f"Injecting {fault}", flush=True)
         start = time.monotonic()
         kubectl("set", "env", "deployment/inference", "MODEL_RELEASE=" + fault)
+        if fault == "v2-crash":
+            check_crash_loop()
         result = wait_healthy(previous["repairs"] + 1)
         elapsed = time.monotonic() - start
         logs = kubectl("logs", "deployment/healer", "--tail=120")

@@ -1,35 +1,55 @@
-"""Verify the optional monitoring stack against the running lab."""
+"""Exercise the provisioned Grafana dashboard and its Prometheus data source."""
 import json
-import subprocess
+import os
 import time
 from urllib.parse import urlencode
 
-from .verify import kubectl
+from healer.policy import FAULTS
+from .verify import ROOT, kubectl
+
+PROXY = "/api/v1/namespaces/healing-lab/services/grafana:http/proxy/api"
+PROM = PROXY + "/datasources/proxy/uid/lab-prometheus/api/v1/query"
 
 
-def query(pod, expression):
-    endpoint = f"/api/v1/namespaces/healing-lab/pods/{pod}:9090/proxy/api/v1/query"
-    result = json.loads(kubectl("get", "--raw", endpoint + "?" + urlencode({"query": expression})))
-    values = result["data"]["result"]
-    return float(values[0]["value"][1]) if values else None
+def get(path):
+    return json.loads(kubectl("get", "--raw", path))
+
+
+def query(expression):
+    values = get(PROM + "?" + urlencode({"query": expression}))["data"]["result"]
+    return [float(item["value"][1]) for item in values]
 
 
 def main():
-    pod = kubectl("get", "pods", "-l", "app=prometheus", "-o", "jsonpath={.items[0].metadata.name}")
-    print(kubectl("exec", pod, "--", "/bin/promtool", "check", "config",
-                  "/etc/prometheus/prometheus.yml"))
-    deadline = time.monotonic() + 90
+    print(kubectl("exec", "deployment/prometheus", "--", "/bin/promtool", "check",
+                  "config", "/etc/prometheus/prometheus.yml"))
+    expected = json.loads((ROOT / "deploy/monitoring/recovery.json").read_text())
+    dashboard = get(PROXY + "/dashboards/uid/healing-lab")["dashboard"]
+    if [p["title"] for p in dashboard["panels"]] != [p["title"] for p in expected["panels"]]:
+        raise SystemExit("Grafana returned a different dashboard")
+    for panel in expected["panels"]:
+        for target in panel["targets"]:
+            if not query(target["expr"]):
+                raise SystemExit(f"No data for {panel['title']} / {target['legendFormat']}")
+    deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
-        try:
-            if (query(pod, 'up{job="healer"}') == 1
-                    and query(pod, "healer_healthy") == 1
-                    and (query(pod, "healer_repairs_total") or 0) >= 3):
-                print("Prometheus scraped the healthy controller and all three repairs.")
-                return
-        except subprocess.CalledProcessError:
-            pass  # Prometheus can still be starting when its pod first becomes Ready.
+        if (query('up{job="healer"}') == [1] and query("healer_healthy") == [1]
+                and query("healer_verified_recoveries_total") == [len(FAULTS)]
+                and query("healer_repairs_total") == [len(FAULTS)]
+                and query("max_over_time(kube_pod_container_status_restarts_total"
+                          '{container="inference"}[10m]) > 0')):
+            break
         time.sleep(3)
-    raise SystemExit("Prometheus did not report the expected controller metrics")
+    else:
+        raise SystemExit("Grafana did not report all repairs, recovery and restart evidence")
+    mean = query("healer_recovery_seconds_total / healer_verified_recoveries_total")[0]
+    message = (f"### Grafana and Prometheus\n\nValidated all **{len(expected['panels'])} panels** "
+               f"against live data, including container restarts and **{len(FAULTS)} verified "
+               f"repairs**. Mean time from detection to verification was **{mean:.1f} s**.\n")
+    print(message)
+    if os.getenv("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as output:
+            output.write(message)
 
 
 if __name__ == "__main__":

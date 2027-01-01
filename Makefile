@@ -5,9 +5,9 @@ KUBE := kubectl --kubeconfig "$(CONFIG)" --context kind-$(NAME)
 LAB := $(KUBE) -n $(NAME)
 IMAGE := healing-lab:local
 
-.PHONY: help test demo render up deploy monitor dashboard prometheus logs status errors slow unready restore dry-run auto verify down grafana crash pod-loss
+.PHONY: help test demo render up deploy monitor dashboard prometheus logs status errors slow unready restore dry-run auto verify down grafana crash pod-loss incidents
 help:
-	@echo 'Offline: make test | demo | render'
+	@echo 'Offline: make test | demo | render | incidents'
 	@echo 'Local kind: make up | status | dashboard | logs | verify | down'
 	@echo 'Inject a release: make errors | slow | unready | crash | pod-loss'
 	@echo 'Controls: make dry-run | auto | restore'
@@ -76,6 +76,9 @@ restore:
 dry-run auto:
 	$(LAB) set env deployment/healer APPLY_REPAIRS=$(if $(filter auto,$@),true,false)
 	$(LAB) rollout status deployment/healer --timeout=120s
+
+incidents:
+	$(PYTHON) -m healer.incidents
 
 verify:
 	$(PYTHON) -m scripts.verify

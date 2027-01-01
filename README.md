@@ -2,7 +2,7 @@
 
 A Python controller detects bad releases of a simulated inference API, restores a known-good configuration and verifies that service has recovered. The project runs in a dedicated **kind** cluster. An offline replay exercises the same policy without Docker, credentials or cloud resources.
 
-[Grafana](#grafana-and-chaos-experiments) · [Recorded run](#watch-a-recorded-kubernetes-run) · [Architecture](#application-architecture) · [Offline demo](#try-the-offline-demo) · [Kubernetes setup](#run-on-kubernetes) · [Test results](#observed-recovery-times) · [Operations](#operate-the-lab)
+[Grafana](#grafana-and-chaos-experiments) · [Recorded run](#watch-a-recorded-kubernetes-run) · [Incident reports](#incident-reports) · [Architecture](#application-architecture) · [Offline demo](#try-the-offline-demo) · [Kubernetes setup](#run-on-kubernetes) · [Test results](#historical-results-for-the-original-three-releases) · [Operations](#operate-the-lab)
 
 ## Grafana and chaos experiments
 
@@ -38,7 +38,30 @@ The controller measures recovery from the first qualifying failure through verif
 2. Download and extract **kubernetes-recovery**. Open `kubernetes-recovery.html` in a browser and click **Replay**. The recording works offline. The adjacent JSON file contains the same observations for analysis.
 3. Select **Stalled rollout**. Compare **Target** and **Served by** in the decision log. The old release can still handle requests while Kubernetes tries to start the new one. Switch to **Slow predictions** to see HTTP 200 responses exceed the latency limit.
 
-The recording uses actual controller observations from a disposable kind cluster. Playback advances one observation at a time. The clock starts at the last healthy baseline sample and the measured duration starts when the verification script injects the fault. GitHub retains each artifact for 30 days. Run `make verify` against your local lab to generate the same two files.
+The recording uses actual controller observations from a disposable kind cluster. Playback advances one observation at a time. The clock starts at the last healthy baseline sample and the measured duration starts when the verification script injects the fault. GitHub retains each artifact for 30 days. Run `make verify` against your local lab to generate the same replay, JSON and incident report.
+
+## Incident reports
+
+Open the **Summary** of a successful [Recovery checks run](https://github.com/prabjotlanga/kubernetes-self-healing-platform/actions/workflows/checks.yml) and scroll to **Incident review**. Each of the four release experiments has a timeline, sampled impact, one rollback, two verification probes and a suggested follow-up. The separate pod-loss test checks Kubernetes replica replacement.
+
+| Signal | Evidence used in the report |
+| --- | --- |
+| Prediction errors | HTTP 503 from the target release on `/predict` |
+| Slow predictions | HTTP 200 from the target with latency over 500 ms |
+| Readiness failure | Rollout deadline exceeded and a readiness HTTP 503 event for the new pod's UID |
+| Startup crash loop | Rollout deadline exceeded and the new inference container in `CrashLoopBackOff` with a positive restart count |
+
+The [verification script](scripts/verify.py) collects pod evidence using the lab kubeconfig. The controller needs no additional permissions. The [report generator](healer/incidents.py) uses recorded observations and fixed rules. When older recordings lack pod evidence, it reports a stalled rollout and leaves the cause open.
+
+**Reading the times.** Timeline offsets start at the healthy baseline. The verification script measures total recovery from injection. The controller clock starts at the first qualifying signal in the final streak. Cooldown can extend both durations. Sample counts include failures during rollout and rollback, so they can exceed the three observations required to trigger repair.
+
+Download `incidents.md` from the **kubernetes-recovery** artifact, or regenerate it offline with Python from the repository root.
+
+```sh
+make incidents  # reads kubernetes-recovery.json in this directory
+# Or use an extracted recording elsewhere
+python3 -m healer.incidents /path/to/kubernetes-recovery.json --output review.md
+```
 
 ## Application architecture
 

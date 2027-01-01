@@ -1,10 +1,12 @@
 """Inject approved releases into our dedicated kind cluster and verify each recovery."""
 import json
 import os
+import re
 import subprocess
 import time
 from pathlib import Path
 
+from healer.incidents import incident_report
 from healer.policy import FAULTS
 from healer.report import recording, render, summary
 
@@ -41,21 +43,44 @@ def wait_healthy(repairs=None):
     raise SystemExit(f"Recovery timed out. Last observation: {last}")
 
 
-def check_crash_loop():
+def pod_evidence(pod, fault):
+    """Keep only the proof for the injected container, never raw logs or events."""
+    meta = pod["metadata"]
+    if meta.get("deletionTimestamp"):
+        return
+    containers = pod["spec"]["containers"]
+    if not any(c["name"] == "inference" and {"name": "MODEL_RELEASE", "value": fault}
+               in c.get("env", []) for c in containers):
+        return
+    for status in pod.get("status", {}).get("containerStatuses", []):
+        if status["name"] != "inference" or status["ready"]:
+            continue
+        state = status["state"]
+        if (fault == "v2-crash" and status["restartCount"] > 0
+                and state.get("waiting", {}).get("reason") == "CrashLoopBackOff"):
+            return {"kind": "CrashLoopBackOff", "restarts": status["restartCount"]}
+        if fault == "v2-unready" and "running" in state:
+            events = json.loads(kubectl("get", "events", "--field-selector",
+                                        f"involvedObject.uid={meta['uid']},reason=Unhealthy",
+                                        "-o", "json"))
+            for event in events["items"]:
+                message = event.get("message", "")
+                if (message.startswith("Readiness probe failed:")
+                        and re.search(r"status ?code:? 503\b", message, re.I)):
+                    return {"kind": "ReadinessProbeFailed", "code": 503}
+
+
+def watch_replica(fault):
     deadline = time.monotonic() + 33
     while time.monotonic() < deadline:
         pods = json.loads(kubectl("get", "pods", "-l", "app=inference", "-o", "json"))
         for pod in pods["items"]:
-            container = pod["spec"]["containers"][0]
-            if {"name": "MODEL_RELEASE", "value": "v2-crash"} not in container.get("env", []):
-                continue
-            for status in pod.get("status", {}).get("containerStatuses", []):
-                reason = status["state"].get("waiting", {}).get("reason")
-                if reason == "CrashLoopBackOff" and status["restartCount"] > 0:
-                    print("Observed CrashLoopBackOff on the new replica.", flush=True)
-                    return
+            evidence = pod_evidence(pod, fault)
+            if evidence:
+                print("Evidence", fault, json.dumps(evidence), flush=True)
+                return evidence
         time.sleep(1)
-    raise SystemExit("Expected a real startup crash loop before recovery")
+    raise SystemExit(f"Missing pod evidence for {fault} before recovery")
 
 
 def main():
@@ -70,14 +95,15 @@ def main():
         print(f"Injecting {fault}", flush=True)
         start = time.monotonic()
         kubectl("set", "env", "deployment/inference", "MODEL_RELEASE=" + fault)
-        if fault == "v2-crash":
-            check_crash_loop()
+        evidence = watch_replica(fault) if FAULTS[fault] == "stalled" else None
         result = wait_healthy(previous["repairs"] + 1)
         elapsed = time.monotonic() - start
         logs = kubectl("logs", "deployment/healer", "--tail=120")
         rows = [json.loads(line) for line in logs.splitlines()]
         rows = rows[rows.index(previous):rows.index(result) + 1]
         scenarios[fault] = recording(fault, rows, elapsed)
+        if evidence:
+            scenarios[fault]["pod"] = evidence
         print(f"{fault} recovered in {elapsed:.1f}s including cooldown", flush=True)
         print("Baseline", fault, scenarios[fault]["baseline"])
         for row in scenarios[fault]["rows"]:
@@ -86,10 +112,12 @@ def main():
 
     render(scenarios, ROOT / "kubernetes-recovery.html")
     (ROOT / "kubernetes-recovery.json").write_text(json.dumps(scenarios, indent=2) + "\n")
+    report = incident_report(scenarios)
+    (ROOT / "incidents.md").write_text(report, encoding="utf-8")
     print(summary(scenarios))
     if os.getenv("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as stream:
-            stream.write(summary(scenarios))
+            stream.write(summary(scenarios) + "\n" + report)
 
 
 if __name__ == "__main__":

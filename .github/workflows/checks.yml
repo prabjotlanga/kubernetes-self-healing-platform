@@ -20,7 +20,7 @@ jobs:
       - run: make monitor
       - run: make pod-loss
       - run: make verify
-      - name: Save the recorded recovery dashboard and observations
+      - name: Save the replay, observations and incident report
         uses: actions/upload-artifact@v7
         with:
           name: kubernetes-recovery
@@ -29,6 +29,7 @@ jobs:
           path: |
             kubernetes-recovery.html
             kubernetes-recovery.json
+            incidents.md
       - run: python3 -m scripts.check_monitoring
       - if: failure()
         run: |

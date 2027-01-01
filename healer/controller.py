@@ -50,8 +50,9 @@ class Controller:
             deployment = self.cluster.request()
             meta = deployment["metadata"]
             identity = (meta["uid"], meta["generation"])
-            release = inspect(deployment)[0]
-            row.update(release=release, ready=deployment.get("status", {}).get("readyReplicas", 0),
+            release, _, _, stalled = inspect(deployment)
+            row.update(release=release, stalled=stalled,
+                       ready=deployment.get("status", {}).get("readyReplicas", 0),
                        desired=deployment["spec"].get("replicas", 1))
             probe = self.cluster.probe()
             row.update(ms=probe.ms, code=probe.code, served=probe.release)
